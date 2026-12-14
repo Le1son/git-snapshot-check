@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import unicodedata
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 
 def git(repo, *args, data=None):
@@ -77,17 +77,31 @@ REFERENCE = re.compile(r'^ {0,3}\[[^\]]+\]:\s*(?:' + DEST + r')(?=\s|$)')
 
 def local_links(text):
     fence = ""
+    in_comment = False
     for number, line in enumerate(text.splitlines(), 1):
         if fence:
             if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
                 fence = ""
             continue
         start = re.match(r"^ {0,3}([`]{3,}|~{3,})", line)
-        if start:
+        if start and not in_comment:
             fence = start[1]
             continue
-        # 避免把 README 里的语法示例识别成真实文件引用。
-        line = re.sub(r"(`+).*?\1", " ", line)
+        # 按出现顺序跳过代码和注释，保留注释两侧的正文及原始行号。
+        if in_comment:
+            _, closing, line = line.partition("-->")
+            if not closing:
+                continue
+            in_comment = False
+        visible = []
+        cursor = 0
+        for token in re.finditer(r"(`+).*?\1|<!--.*?(?:-->|$)", line):
+            visible.append(line[cursor:token.start()])
+            cursor = token.end()
+            if token[1] is None and not token[0].endswith("-->"):
+                in_comment = True
+        visible.append(line[cursor:])
+        line = " ".join(visible)
         if "[" not in line:
             continue
         for pattern in (INLINE, REFERENCE):
@@ -99,6 +113,12 @@ def local_links(text):
                 target = unquote(re.split(r"[?#]", raw, 1)[0])
                 if target:
                     yield number, target
+
+
+def destination(path, target):
+    # 只在仓库路径空间内计算，根目录写法按仓库根解释。
+    folder = "" if target.startswith("/") else posixpath.dirname(path)
+    return posixpath.normpath(posixpath.join(folder, target.lstrip("/")))
 
 
 def link_issues(repo, files):
@@ -128,9 +148,7 @@ def link_issues(repo, files):
             except UnicodeDecodeError as exc:
                 raise ValueError(f"文档不是 UTF-8 编码：{path!r}") from exc
             for number, target in local_links(text):
-                # 只在 Git 路径空间内计算，根目录写法按仓库根解释。
-                base = "" if target.startswith("/") else posixpath.dirname(path)
-                dest = posixpath.normpath(posixpath.join(base, target.lstrip("/")))
+                dest = destination(path, target)
                 if dest in names:
                     continue
                 issue = {"path": path, "line": number, "target": target}
@@ -199,6 +217,22 @@ if __name__ == "__main__":
         print(f"检查失败，请核对 Git、版本引用和 UTF-8 编码。{exc}", file=sys.stderr)
         sys.exit(2)
 
+    if args.baseline is not None and any(i["code"] == "missing" for i in issues):
+        # 只在两份快照中都唯一、旧路径消失且新路径新增时提示。相同内容的副本不能证明去向。
+        old_counts = Counter(oid for mode, oid in base.values() if mode.startswith(b"100"))
+        new_counts = Counter(oid for mode, oid in files.values() if mode.startswith(b"100"))
+        moved = {oid: path for path, (mode, oid) in files.items()
+                 if mode.startswith(b"100") and path not in base and old_counts[oid] == new_counts[oid] == 1}
+        for issue in issues:
+            if issue["code"] != "missing":
+                continue
+            old = base.get(destination(issue["path"], issue["target"]))
+            if old and old[0].startswith(b"100") and old[1] in moved:
+                folder = posixpath.dirname("/" + issue["path"])
+                relative = posixpath.relpath("/" + moved[old[1]], folder)
+                # 仅给出可替换的路径部分，不输出查询参数或片段。
+                issue["suggestion"] = quote(relative)
+
     # 仅在 Action 明确提供输出文件时写入计数，不向后续步骤传递文档或路径。
     if args.github and os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output_file:
@@ -218,6 +252,8 @@ if __name__ == "__main__":
                 location += f":{issue['line']}"
             detail = " → ".join(repr(issue[k]) for k in ("target", "expected", "other") if k in issue)
             message = f"{LABEL[issue['code']]}  {detail}".rstrip()
+            if "suggestion" in issue:
+                message += f"  建议路径：{issue['suggestion']}"
             if args.github:
                 path = escape_command(issue["path"]).replace(":", "%3A").replace(",", "%2C")
                 line = f",line={issue['line']}" if "line" in issue else ""
