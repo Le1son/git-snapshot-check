@@ -23,22 +23,35 @@ def git(repo, *args, data=None):
 
 
 def snapshot(repo, staged, ref):
-    if staged:
-        rows = git(repo, "ls-files", "--full-name", "--stage", "-z", "--", ":/")
-    else:
-        tree = git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{tree}")
-        rows = git(repo, "ls-tree", "--full-tree", "-rz", tree.strip().decode("ascii"))
-
     files = {}
+    if staged:
+        # 和空树比较可列出完整暂存快照，排除 git add -N，同时保留真正暂存的空文件。
+        # 只计算空树 ID，不写入对象库，也不依赖 HEAD 或仓库的哈希算法。
+        empty = git(repo, "hash-object", "-t", "tree", "--stdin", data=b"").strip().decode("ascii")
+        rows = git(repo, "diff", "--cached", "--ita-invisible-in-index", "--raw", "-z",
+                   "--no-abbrev", "--no-renames", "--no-relative", "--ignore-submodules=none",
+                   empty, "--", ":/")
+        # 禁用重命名检测后，每条记录由元数据和原始路径两个 NUL 分隔的字段组成。
+        fields = iter(rows.split(b"\0"))
+        for meta in fields:
+            if not meta:
+                continue
+            _, mode, _, oid, status = meta.split()
+            if status == b"U":
+                raise ValueError("暂存区有未解决的合并冲突")
+            path = next(fields)
+            files[path.decode("utf-8")] = (mode, oid)
+        return files
+
+    tree = git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{tree}")
+    rows = git(repo, "ls-tree", "--full-tree", "-rz", tree.strip().decode("ascii"))
     # 以 NUL 分隔路径，保留中文、制表符和换行符。文件内容只通过对象 ID 读取。
     for row in rows.split(b"\0"):
         if not row:
             continue
         meta, path = row.split(b"\t", 1)
-        mode, middle, last = meta.split()
-        if staged and last != b"0":
-            raise ValueError("暂存区有未解决的合并冲突")
-        files[path.decode("utf-8")] = (mode, middle if staged else last)
+        mode, _, oid = meta.split()
+        files[path.decode("utf-8")] = (mode, oid)
     return files
 
 
