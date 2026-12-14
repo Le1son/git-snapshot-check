@@ -1,0 +1,50 @@
+name: Git Snapshot Check
+description: 对比 Git 快照，标记文件名冲突、Windows 不兼容路径与 Markdown 失效链接
+author: Le1son
+branding:
+  icon: git-pull-request
+  color: blue
+
+inputs:
+  check:
+    description: 检查范围，可选 all、paths 或 links
+    default: all
+  ref:
+    description: 需要检查的本地提交、标签或分支
+    default: HEAD
+  baseline:
+    description: 只报告相对于本地基准版本新增的问题，留空时检查全部问题
+    default: ''
+
+outputs:
+  files:
+    description: 快照中的文件条目数
+    value: ${{ steps.scan.outputs.files }}
+  issues:
+    description: 本次报告的问题数
+    value: ${{ steps.scan.outputs.issues }}
+  ignored:
+    description: 与基准快照匹配并忽略的问题数
+    value: ${{ steps.scan.outputs.ignored }}
+
+runs:
+  using: composite
+  steps:
+    - name: 检查 Git 快照
+      id: scan
+      shell: bash
+      env:
+        CHECK_MODE: ${{ inputs.check }}
+        CHECK_REF: ${{ inputs.ref }}
+        CHECK_BASE: ${{ inputs.baseline }}
+      run: |
+        # 输入作为独立参数传入，防止引用名被当成脚本片段或额外选项。
+        case "$CHECK_MODE" in
+          all|paths|links) ;;
+          *) echo "::error::check 只能是 all、paths 或 links"; exit 2 ;;
+        esac
+        args=("$CHECK_MODE" "--ref=$CHECK_REF" --github)
+        if [[ -n "$CHECK_BASE" ]]; then
+          args+=("--baseline=$CHECK_BASE")
+        fi
+        python -I -B "$GITHUB_ACTION_PATH/src/git_check.py" "${args[@]}"

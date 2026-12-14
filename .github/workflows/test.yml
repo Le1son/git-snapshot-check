@@ -1,0 +1,56 @@
+name: 快照检查与回归测试
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.11'
+          - os: windows-latest
+            python: '3.12'
+          - os: ubuntu-latest
+            python: '3.13'
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 运行隔离仓库测试
+        run: python src/test_git_check.py -v
+      - name: 用仓库内的 Action 进行完整自检
+        id: selfcheck
+        uses: ./
+      - name: 验证 Action 输出
+        shell: bash
+        env:
+          FILES: ${{ steps.selfcheck.outputs.files }}
+          ISSUES: ${{ steps.selfcheck.outputs.issues }}
+          IGNORED: ${{ steps.selfcheck.outputs.ignored }}
+        run: |
+          # 避免仅凭进程成功就认定下游可以读取三个输出。
+          [[ "$FILES" =~ ^[1-9][0-9]*$ && "$ISSUES" == 0 && "$IGNORED" == 0 ]]
+      - name: 对比合并预览与目标分支
+        if: github.event_name == 'pull_request'
+        uses: ./
+        with:
+          baseline: ${{ github.event.pull_request.base.sha }}
