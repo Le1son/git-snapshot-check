@@ -30,6 +30,8 @@ README.md:8  目标未收录  'assets/demo.png'
 快照共 2 个文件，发现 1 个问题。
 ```
 
+`git add -N assets/demo.png` 仅登记添加意图，图片仍不会随普通的 `git commit` 提交。`--staged` 会报告这条断链，同时保留用 `git add` 真正暂存的零字节文件。
+
 先用 `git status --short` 和 `git check-ignore -v assets/demo.png` 确认原因。若图片适合公开，单独暂存图片，再运行相同检查。若图片需要保密，改用脱敏示例或删除引用。
 
 | 问题代码 | 如何处理 |

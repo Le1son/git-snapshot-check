@@ -95,6 +95,50 @@ class SnapshotTests(unittest.TestCase):
         self.git("add", "logo.png")
         self.assertEqual(self.check("--staged")["issues"], [])
 
+    def test_intent_to_add_is_not_staged(self):
+        # 两种索引条目可能具有相同的空对象 ID，只有真正暂存的空文件应进入快照。
+        self.readme.write_text("![图](logo.png) [空](empty.txt)", encoding="utf-8")
+        (self.repo / "empty.txt").touch()
+        (self.repo / "logo.png").write_bytes(b"image")
+        self.git("add", "README.md", "empty.txt")
+        self.git("add", "-N", "logo.png")
+        before = self.git("status", "--porcelain")
+        result = self.check("--staged", "--baseline", "HEAD", status=1)
+        self.assertEqual(result["files"], 3)
+        self.assertEqual(result["issues"], [
+            {"path": "README.md", "line": 1, "code": "missing", "target": "logo.png"}
+        ])
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.git("add", "logo.png")
+        self.assertEqual(self.check("--staged"), {"files": 4, "issues": []})
+
+    def test_empty_staged_before_first_commit(self):
+        # 刚初始化的仓库既没有 HEAD，也可能还没有索引文件。
+        self.repo = self.repo.parent / "empty"
+        self.repo.mkdir()
+        self.git("init", "-q", "--template=")
+        self.assertEqual(self.check("--staged"), {"files": 0, "issues": []})
+
+    def test_staged_before_first_commit(self):
+        # 首次提交没有 HEAD，也要区分意向添加和实际进入提交的文件。
+        self.repo = self.repo.parent / "first"
+        self.repo.mkdir()
+        self.git("init", "-q", "--template=")
+        (self.repo / "README.md").write_text("![图](logo.png)", encoding="utf-8")
+        (self.repo / "logo.png").write_bytes(b"image")
+        self.git("add", "README.md")
+        self.git("add", "-N", "logo.png")
+        result = self.check("links", "--staged", status=1)
+        self.assertEqual(result["files"], 1)
+        self.assertEqual(result["issues"][0]["target"], "logo.png")
+
+    def test_staged_merge_conflict(self):
+        # 构造未解决的冲突，避免把任意一方当作即将提交的内容。
+        oid = self.git("rev-parse", "HEAD:README.md").strip()
+        subprocess.run(["git", "update-index", "--index-info"], cwd=self.repo, env=self.env,
+                       input=b"100644 " + oid + b" 2\tconflict.md\n", check=True)
+        self.assertIn("合并冲突", self.check("--staged", status=2))
+
     def test_case_and_escape(self):
         self.readme.write_text("[错](Docs/说明.md) [越界](%2e%2e/file)", encoding="utf-8")
         self.git("add", "README.md")
