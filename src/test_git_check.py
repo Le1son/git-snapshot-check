@@ -112,6 +112,13 @@ class SnapshotTests(unittest.TestCase):
         self.git("add", "logo.png")
         self.assertEqual(self.check("--staged"), {"files": 4, "issues": []})
 
+    def test_empty_staged_before_first_commit(self):
+        # 刚初始化的仓库既没有 HEAD，也可能还没有索引文件。
+        self.repo = self.repo.parent / "empty"
+        self.repo.mkdir()
+        self.git("init", "-q", "--template=")
+        self.assertEqual(self.check("--staged"), {"files": 0, "issues": []})
+
     def test_staged_before_first_commit(self):
         # 首次提交没有 HEAD，也要区分意向添加和实际进入提交的文件。
         self.repo = self.repo.parent / "first"
