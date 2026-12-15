@@ -121,6 +121,14 @@ def destination(path, target):
     return posixpath.normpath(posixpath.join(folder, target.lstrip("/")))
 
 
+def encode_suggestion(path):
+    # 只转义会干扰链接解析的字符，文件名中的字面百分号也要能往返解码。
+    return "".join(
+        quote(c) if c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c in "%#?()<>\"'\\"
+        else c for c in path
+    )
+
+
 def link_issues(repo, files):
     names = set(files) | {"."}
     for path in files:
@@ -183,9 +191,11 @@ LABEL = {
     "case": "链接大小写不符", "outside": "链接超出仓库", "missing": "目标未收录",
 }
 
-if __name__ == "__main__":
+
+def main(argv=None) -> int:
     # 重定向报告时仍使用 UTF-8，避免 Windows 默认代码页丢失文件名。
-    sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", choices=["paths", "links", "all"], nargs="?", default="all")
     parser.add_argument("--repo", default=".", help="本地 Git 仓库目录")
@@ -196,7 +206,7 @@ if __name__ == "__main__":
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--github", action="store_true", help="为 GitHub Actions 生成文件和行号标注")
     output.add_argument("--json", action="store_true", help="输出 JSON 报告")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         files = snapshot(args.repo, args.staged, args.ref)
         previous = Counter()
@@ -215,7 +225,7 @@ if __name__ == "__main__":
                 issues.append(issue)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         print(f"检查失败，请核对 Git、版本引用和 UTF-8 编码。{exc}", file=sys.stderr)
-        sys.exit(2)
+        return 2
 
     if args.baseline is not None and any(i["code"] == "missing" for i in issues):
         # 只在两份快照中都唯一、旧路径消失且新路径新增时提示。相同内容的副本不能证明去向。
@@ -228,10 +238,11 @@ if __name__ == "__main__":
                 continue
             old = base.get(destination(issue["path"], issue["target"]))
             if old and old[0].startswith(b"100") and old[1] in moved:
-                folder = posixpath.dirname("/" + issue["path"])
-                relative = posixpath.relpath("/" + moved[old[1]], folder)
-                # 仅给出可替换的路径部分，不输出查询参数或片段。
-                issue["suggestion"] = quote(relative)
+                # 沿用原链接的起点，仅替换路径，不附加查询参数或片段。
+                path = "/" + moved[old[1]]
+                if not issue["target"].startswith("/"):
+                    path = posixpath.relpath(path, posixpath.dirname("/" + issue["path"]))
+                issue["suggestion"] = encode_suggestion(path)
 
     # 仅在 Action 明确提供输出文件时写入计数，不向后续步骤传递文档或路径。
     if args.github and os.environ.get("GITHUB_OUTPUT"):
@@ -264,4 +275,8 @@ if __name__ == "__main__":
             print(f"快照共 {len(files)} 个文件，发现 {len(issues)} 个问题。")
         else:
             print(f"快照共 {len(files)} 个文件，新增 {len(issues)} 个问题，忽略 {ignored} 个已有问题。")
-    sys.exit(1 if issues else 0)
+    return 1 if issues else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
