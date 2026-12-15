@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Le1son
 """使用合成路径和隔离的临时 Git 仓库，不修改用户仓库或全局配置。"""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -11,9 +12,10 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import mock_open, patch
 from urllib.parse import unquote
 
-from git_check import encode_suggestion, local_links, main, path_issues
+from git_check import LABEL, compile_excludes, encode_suggestion, local_links, main, path_issues
 
 TOOL = Path(__file__).with_name("git_check.py").resolve()
 
@@ -33,6 +35,25 @@ class PackagingTests(unittest.TestCase):
 
 
 class PathTests(unittest.TestCase):
+    def test_exclude_globs(self):
+        # 全路径匹配，单星和问号不能越过目录，正则特殊字符按字面值处理。
+        exclude = compile_excludes(["./vendor/", "/**/a?.md", "docs/*.txt", "x**y", "[v1]+.md"])
+        for path in ["vendor/a/b", "a1.md", "d/a中.md", "d/e/ab.md", "docs/a.txt",
+                     "xy", "x/a\nb/y", "[v1]+.md"]:
+            self.assertTrue(exclude(path), path)
+        for path in ["sub/vendor/a", "vendor", "a.md", "a/.md", "aaXmd", "docs/sub/a.txt",
+                     "Docs/a.txt", "v.md", "aa1.md"]:
+            self.assertFalse(exclude(path), path)
+        self.assertFalse(compile_excludes([])("a.md"))
+        self.assertTrue(compile_excludes(["./"])("any/path"))
+
+    def test_excluded_directory_component(self):
+        # 精确排除目录名不会自动放过整个子树，末尾加斜杠才会跳过所有后代。
+        paths = ["CON/AUX.md"]
+        self.assertEqual(list(path_issues(paths, compile_excludes(["CON"]))),
+                         [{"code": "reserved", "path": "CON/AUX.md"}])
+        self.assertEqual(list(path_issues(paths, compile_excludes(["CON/"]))), [])
+
     def test_directory_collision(self):
         # 直接传入路径，Windows 也能验证无法同时落盘的文件名。
         self.assertEqual(list(path_issues(["Docs/a", "docs/b", "docs/c"])),
@@ -58,6 +79,22 @@ class PathTests(unittest.TestCase):
 
 
 class MarkdownTests(unittest.TestCase):
+    def test_html_image_sources(self):
+        doc = """<IMG alt=" src='fake' >" data-src="lazy" SRC = '图%23 1.png?raw#top' />
+<img src="a.png"><img src='b.png'> <img data-src="fake"> <img srcset="x">
+<img src="//host/p"> <img src='HTTP://host/p'> <img src="data:image/png,abc">
+<img src=""> <img src='#here'> <img src='https://host/a'> <a src='other'>
+<!-- <img src="hidden"> --> `<img src="code">`
+~~~html
+<img src='hidden'>
+~~~
+<img src="last%20one.png" alt="end >">
+<img src="multiline"
+     alt="skip">"""
+        self.assertEqual(list(local_links(doc)), [
+            (1, "图# 1.png"), (2, "a.png"), (2, "b.png"), (9, "last one.png")
+        ])
+
     def test_suggestion_round_trip(self):
         # 用合成路径覆盖 Windows 不允许落盘的字符及多字节空白。
         path = "图/%23#?()<>\"'\\\t\x01\x7f\u3000.png"
@@ -88,6 +125,169 @@ class MarkdownTests(unittest.TestCase):
         self.assertEqual(list(local_links(doc)), [(1, "入 门.md"), (1, "a#b(1).png"), (2, "a b.md")])
 
 
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        # 用内存快照覆盖从对象读取到报告输出的流程，禁止继承运行器的真实输出路径。
+        self.files = {}
+        self.base = {}
+        self.env = patch.dict(os.environ, {"GITHUB_OUTPUT": "", "GITHUB_STEP_SUMMARY": ""})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def check(self, *args, status=0):
+        blobs = {}
+
+        def snapshot(repo, staged, ref):
+            files = {}
+            for path, content in (self.base if ref == "base" else self.files).items():
+                mode, data = content if isinstance(content, tuple) else (b"100644", content)
+                oid = sha256(data).hexdigest().encode("ascii")
+                blobs[oid] = data
+                files[path] = mode, oid
+            return files
+
+        def git(repo, *command, data=None):
+            # 复现 cat-file 的字节长度和换行分隔，坏文档也必须正确跨过。
+            if command[:2] == ("cat-file", "blob"):
+                return blobs[command[2].encode("ascii")]
+            self.assertEqual(command, ("cat-file", "--batch"))
+            return b"".join(oid + b" blob %d\n" % len(blobs[oid]) + blobs[oid] + b"\n"
+                            for oid in data.splitlines())
+
+        with (patch("git_check.snapshot", snapshot), patch("git_check.git", git),
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+            result = main(list(args))
+        self.assertEqual(result, status, err.getvalue() or out.getvalue())
+        if status == 2:
+            self.assertEqual(out.getvalue(), "")
+            return err.getvalue()
+        if "--json" in args or "--sarif" in args:
+            return json.loads(out.getvalue())
+        return out.getvalue()
+
+    def test_current_exclusions_apply_to_both_snapshots(self):
+        # 基线配置故意无效，旧问题仍应抵扣。被排除的文件和目录都可被引用。
+        self.files = {
+            ".git-snapshot-check.toml": b'exclude = ["vendor/"]',
+            "vendor/CON.md": b"\xff", "build/AUX.md": b"[x](missing)", "NUL": b"",
+            "readme.md": b"[file](vendor/CON.md) [dir](build/) [old](absent)",
+        }
+        self.base = dict(self.files)
+        self.base[".git-snapshot-check.toml"] = b"invalid"
+        with patch("builtins.open", side_effect=AssertionError("不能读取工作区配置")):
+            report = self.check("--staged", "--baseline", "base", "--exclude", "build/",
+                                "--exclude", "NUL", "--json")
+        self.assertEqual(report, {"files": 5, "issues": [], "baseline": "base", "ignored": 1})
+
+    def test_invalid_config(self):
+        for data in [b"\xff", b"exclude = [", b'exclude = "temp"', b'exclude = ["x", 1]', b"exlude = []"]:
+            with self.subTest(data=data):
+                self.files = {".git-snapshot-check.toml": data}
+                self.assertIn(".git-snapshot-check.toml", self.check("paths", "--json", status=2))
+
+    def test_ignore_nested_config_and_symlink(self):
+        self.files = {".git-snapshot-check.toml": (b"120000", b"link"),
+                      "dir/.git-snapshot-check.toml": b"invalid"}
+        self.assertEqual(self.check("--json"), {"files": 2, "issues": []})
+
+    def test_invalid_encoding_does_not_stop_batch(self):
+        self.files = {"a.markdown": b"\xff\n", "b.md": b"\xef\xbb\xbf[x](absent)"}
+        self.assertEqual(self.check("links", "--json", status=1)["issues"], [
+            {"path": "a.markdown", "code": "non-utf8"},
+            {"path": "b.md", "line": 1, "code": "missing", "target": "absent"},
+        ])
+        self.assertEqual(self.check("paths", "--json")["issues"], [])
+
+    def test_backslash_requires_exact_target(self):
+        self.files = {"docs/a.md": br"[ok](..\img\a%20b.png?x) [case](..%5CIMG%5Ca%20b.png) [bad](x\y)",
+                      "img/a b.png": b""}
+        issues = self.check("--json", status=1)["issues"]
+        self.assertEqual([i["code"] for i in issues], ["backslash"] * 3)
+        self.assertEqual(issues[0], {"path": "docs/a.md", "line": 1, "code": "backslash",
+                                     "target": r"..\img\a b.png", "suggestion": "../img/a%20b.png"})
+        for issue in issues[1:]:
+            self.assertNotIn("suggestion", issue)
+
+    def test_html_uses_link_diagnostics_and_moves(self):
+        doc = br"""<img src="a.png"><img src='D/b.png'>
+<img src="../c"><img src="d\b.png">"""
+        self.base = {"a.png": b"pic"}
+        self.files = {"index.md": doc, "new a.png": b"pic", "d/b.png": b"b"}
+        issues = self.check("--baseline", "base", "--json", status=1)["issues"]
+        self.assertEqual([i["code"] for i in issues], ["missing", "case", "outside", "backslash"])
+        self.assertEqual(issues[0]["suggestion"], "new%20a.png")
+        self.assertEqual(issues[1]["expected"], "d/b.png")
+        self.assertEqual(issues[3]["suggestion"], "d/b.png")
+
+    def test_summary_limit_and_escaping(self):
+        self.base = {"x|\n.md": b"[old](lost)"}
+        self.files = {"x|\n.md": b"[old](lost)\n" + b"[x](a|b%0A)\n" * 52}
+        os.environ["GITHUB_STEP_SUMMARY"] = "summary"
+        with patch("builtins.open", mock_open()) as output:
+            annotations = self.check("links", "--github", "--baseline", "base", status=1)
+            output.assert_called_once_with("summary", "a", encoding="utf-8")
+            summary = "".join(call.args[0] for call in output().write.call_args_list)
+        self.assertEqual(annotations.count("::error "), 52)
+        self.assertIn("## Git Snapshot Check", summary)
+        self.assertIn("Files: 1 · Issues: 52 · Baseline ignored: 1", summary)
+        self.assertIn("| Location | Code | Message |", summary)
+        rows = [line for line in summary.splitlines() if "| missing |" in line]
+        self.assertEqual(len(rows), 50)
+        self.assertTrue(all(row.count("|") == 4 and row.count("&#124;") == 2 for row in rows))
+        self.assertIn(":2 |", rows[0])
+        self.assertIn(":51 |", rows[-1])
+        self.assertIn("2 more issues omitted", summary)
+
+    def test_clean_summary_only_in_github_mode(self):
+        os.environ["GITHUB_STEP_SUMMARY"] = "summary"
+        with patch("builtins.open", mock_open()) as output:
+            self.assertEqual(self.check("--sarif")["runs"][0]["results"], [])
+            self.check("--json")
+            output.assert_not_called()
+            self.check("--github")
+            summary = "".join(call.args[0] for call in output().write.call_args_list)
+        self.assertIn("Issues: 0", summary)
+        self.assertNotIn("| Location |", summary)
+
+    def test_github_counts_without_summary(self):
+        # 只设置输出文件时，计数仍保持原来的键名和追加方式。
+        os.environ["GITHUB_OUTPUT"] = "counts"
+        self.files = {"doc.md": b"[x](old) [y](new)"}
+        self.base = {"doc.md": b"[x](old)"}
+        with patch("builtins.open", mock_open()) as output:
+            self.check("--github", "--baseline", "base", status=1)
+            output.assert_called_once_with("counts", "a", encoding="utf-8")
+            counts = "".join(call.args[0] for call in output().write.call_args_list)
+        self.assertEqual(counts, "files=1\nissues=1\nignored=1\n")
+
+    def test_sarif_rules_locations_and_suggestion(self):
+        self.files = {"坏.md": b"\xff", "a.md": b"\n[x](img\\a.png)", "img/a.png": b""}
+        report = self.check("--sarif", status=1)
+        self.assertEqual(report["$schema"], "https://json.schemastore.org/sarif-2.1.0.json")
+        self.assertEqual(report["version"], "2.1.0")
+        run = report["runs"][0]
+        driver = run["tool"]["driver"]
+        self.assertEqual(driver["name"], "Git Snapshot Check")
+        self.assertEqual(driver["informationUri"], "https://github.com/Le1son/git-snapshot-check")
+        self.assertEqual({r["id"]: r["shortDescription"]["text"] for r in driver["rules"]}, LABEL)
+        bad, link = run["results"]
+        self.assertEqual(bad["ruleId"], "non-utf8")
+        self.assertEqual(bad["message"]["text"], "Document is not valid UTF-8")
+        self.assertEqual(bad["locations"], [{"physicalLocation": {"artifactLocation": {"uri": "坏.md"}}}])
+        self.assertEqual(link["ruleId"], "backslash")
+        self.assertEqual(link["level"], "error")
+        self.assertIn("Suggested path: img/a.png", link["message"]["text"])
+        self.assertIn(link["message"]["text"], self.check(status=1))
+        self.assertEqual(link["locations"][0]["physicalLocation"],
+                         {"artifactLocation": {"uri": "a.md"}, "region": {"startLine": 2}})
+
+    def test_sarif_exclusive(self):
+        for flag in ("--github", "--json"):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                main(["--sarif", flag])
+            self.assertEqual(exc.exception.code, 2)
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -97,6 +297,7 @@ class SnapshotTests(unittest.TestCase):
         # 不继承调用方的索引、钩子、用户配置或提交身份。
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.pop("GITHUB_OUTPUT", None)
+        self.env.pop("GITHUB_STEP_SUMMARY", None)
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         PYTHONIOENCODING="utf-8")
         self.git("init", "-q", "--template=")
@@ -215,8 +416,13 @@ class SnapshotTests(unittest.TestCase):
 
     def test_non_utf8_doc(self):
         self.readme.write_bytes(b"\xff")
-        self.git("add", "README.md")
-        self.assertTrue(self.check("links", "--staged", status=2))
+        # 后续文档仍须检查，编码错误和断链应一并返回。
+        (self.repo / "docs/说明.md").write_text("[缺](lost)", encoding="utf-8")
+        self.git("add", "README.md", "docs/说明.md")
+        self.assertEqual(self.check("links", "--staged", status=1)["issues"], [
+            {"path": "README.md", "code": "non-utf8"},
+            {"path": "docs/说明.md", "line": 1, "code": "missing", "target": "lost"},
+        ])
         self.assertEqual(self.check("paths", "--staged")["issues"], [])
 
     def test_deleted_target_breaks_unchanged_document(self):

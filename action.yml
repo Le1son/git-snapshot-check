@@ -15,6 +15,9 @@ inputs:
   baseline:
     description: Report only new issues relative to this local ref, or leave empty to report all issues
     default: ''
+  exclude:
+    description: Additional repository-relative glob patterns to skip, one per line
+    default: ''
   working-directory:
     description: Local Git repository directory to check
     default: '.'
@@ -40,6 +43,7 @@ runs:
         CHECK_MODE: ${{ inputs.check }}
         CHECK_REF: ${{ inputs.ref }}
         CHECK_BASE: ${{ inputs.baseline }}
+        CHECK_EXCLUDE: ${{ inputs.exclude }}
         CHECK_WORKDIR: ${{ inputs.working-directory }}
       run: |
         # 输入作为独立参数传入，防止引用名被当成脚本片段或额外选项。
@@ -52,6 +56,13 @@ runs:
         if [[ -n "$CHECK_BASE" ]]; then
           args+=("--baseline=$CHECK_BASE")
         fi
+        # 兼容 CRLF 和末行无换行的输入，保留模式中的空格和通配符。
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          line="${line%$'\r'}"
+          if [[ "$line" =~ [^[:space:]] ]]; then
+            args+=(--exclude="$line")
+          fi
+        done <<< "$CHECK_EXCLUDE"
         # 实际运行版本检查，跳过旧版解释器和 Windows 应用商店的占位程序。
         for candidate in python3 python; do
           if "$candidate" -I -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then

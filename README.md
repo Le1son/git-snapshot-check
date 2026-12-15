@@ -7,7 +7,7 @@
 **Catch broken links and filename conflicts before someone else clones your repo.** Git Snapshot Check reads the full commit or staged index directly from Git. An untracked image on your machine cannot hide a broken link. Requires Git and Python 3.11+ with zero third-party Python runtime dependencies.
 
 - Find case and Unicode collisions, Windows reserved names, invalid characters and long filename segments.
-- Check local Markdown links and images, even in documents untouched by a change.
+- Check Markdown links and single-line HTML `<img src="…">` images. Windows-style separators trigger `backslash`. Invalid UTF-8 triggers `non-utf8` and the scan continues with other documents.
 - Compare against a baseline to count existing issues once per occurrence and suggest a replacement path for a unique, byte-for-byte move.
 
 Rename `docs/login.png` without editing the README and run `git-snapshot-check all --staged --baseline HEAD` after staging the move. The report points to the original link.
@@ -25,7 +25,11 @@ Install from GitHub and run inside the repository you want to check.
 pip install git+https://github.com/Le1son/git-snapshot-check.git
 git-snapshot-check all
 git-snapshot-check links --staged --baseline HEAD
+git-snapshot-check all --exclude "vendor/" --exclude "**/generated/"
+git-snapshot-check all --sarif > snapshot.sarif
 ```
+
+For shared exclusions, put `exclude = ["vendor/", "**/generated/"]` in the snapshot's root `.git-snapshot-check.toml`. Its rules and all `--exclude` patterns apply to both sides of a baseline comparison. Skipped files still count and remain valid link targets.
 
 **Standalone script.** From a source checkout, replace `../demo` with the target repository. You can also copy [git_check.py](src/git_check.py) and [LICENSE](LICENSE) together and adjust the script path.
 
@@ -62,6 +66,9 @@ jobs:
           check: all
           working-directory: .
           baseline: ${{ github.event.pull_request.base.sha }}
+          exclude: |
+            vendor/
+            **/generated/
 ```
 
 | Input | Default | Purpose |
@@ -69,9 +76,12 @@ jobs:
 | `check` | `all` | Check filenames (`paths`), local Markdown targets (`links`) or both (`all`). |
 | `ref` | `HEAD` | Local commit, branch or tag to inspect. |
 | `baseline` | Empty | Report only new issues relative to this local ref. Leave empty for a full report. |
+| `exclude` | Empty | Additional root-relative glob patterns, one per line. Blank lines are ignored. |
 | `working-directory` | `.` | Local repository to inspect. An empty string also selects `.`. |
 
 The step annotates findings and fails if any remain. Read `steps.snapshot.outputs.files` for the entry count, `steps.snapshot.outputs.issues` for reported findings and `steps.snapshot.outputs.ignored` for baseline matches. Use `if: always()` on a later step to read counts after a failure. An incomplete scan may have no counts.
+
+With `GITHUB_STEP_SUMMARY` set, the Action appends counts and up to 50 findings to the job summary. For GitHub Code Scanning, run the CLI with `--sarif` and [upload the SARIF report](docs/usage.md#github-code-scanning).
 
 ## pre-commit Integration
 

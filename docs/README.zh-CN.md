@@ -7,7 +7,7 @@
 **在别人克隆仓库之前，找出断链和文件名冲突。** Git Snapshot Check 直接从 Git 读取完整提交或暂存区快照。本机残留的未跟踪图片不会掩盖断链。只需 Git 和 Python 3.11+，运行时无需第三方 Python 包。
 
 - 发现大小写或 Unicode 冲突、Windows 保留名、非法字符和过长的单段文件名。
-- 检查 Markdown 本地链接和图片，包括本次没有改动的文档。
+- 检查 Markdown 本地链接和单行 HTML `<img src="…">` 图片。遇到无效 UTF-8 文档时报告 `non-utf8` 并继续扫描，链接使用反斜杠时报告 `backslash`。
 - 与基线比较，按出现次数抵扣已有问题。文件内容完全一致且去向唯一时，给出替换路径建议。
 
 例如，将 `docs/login.png` 改名并暂存，README 仍引用旧文件。运行 `git-snapshot-check all --staged --baseline HEAD` 就能定位到原链接。
@@ -25,7 +25,11 @@ Snapshot has 42 files, 1 new issues, 2 baseline issues ignored.
 pip install git+https://github.com/Le1son/git-snapshot-check.git
 git-snapshot-check all
 git-snapshot-check links --staged --baseline HEAD
+git-snapshot-check all --exclude "vendor/" --exclude "**/generated/"
+git-snapshot-check all --sarif > snapshot.sarif
 ```
+
+要共享排除规则，在快照根目录的 `.git-snapshot-check.toml` 中写入 `exclude = ["vendor/", "**/generated/"]`。当前快照配置与所有 `--exclude` 参数合并后，同时用于当前快照和基线。被排除的文件仍计入总数，也可以作为链接目标。
 
 **独立脚本。** 在源码仓库根目录运行以下命令，将 `../demo` 换成目标仓库。也可以一起复制 [git_check.py](../src/git_check.py) 和 [LICENSE](../LICENSE)，再调整脚本路径。
 
@@ -62,6 +66,9 @@ jobs:
           check: all
           working-directory: .
           baseline: ${{ github.event.pull_request.base.sha }}
+          exclude: |
+            vendor/
+            **/generated/
 ```
 
 | 输入 | 默认值 | 用途 |
@@ -69,9 +76,12 @@ jobs:
 | `check` | `all` | `paths` 检查路径，`links` 检查 Markdown 本地引用，`all` 同时检查两项。 |
 | `ref` | `HEAD` | 要检查的本地提交、分支或标签。 |
 | `baseline` | 空 | 指定本地基准版本后只报告新增问题，留空则报告所有问题。 |
+| `exclude` | 空 | 相对仓库根目录的附加排除模式，每行一条，忽略空白行。 |
 | `working-directory` | `.` | 要检查的本地仓库目录。空字符串同样使用 `.`。 |
 
 发现需要处理的问题时，步骤会标注位置并失败。通过 `steps.snapshot.outputs.files` 读取快照条目数，`steps.snapshot.outputs.issues` 读取报告的问题数，`steps.snapshot.outputs.ignored` 读取基线抵扣数。如需在失败后读取计数，可在后续步骤设置 `if: always()`。检查未完成时可能没有输出。
+
+设置了 `GITHUB_STEP_SUMMARY` 时，Action 会在任务摘要中追加统计和前 50 条问题。要接入 GitHub Code Scanning，请用 CLI 的 `--sarif` 参数生成报告，参照[上传示例](usage.zh-CN.md#接入-github-code-scanning)配置工作流。
 
 ## 接入 pre-commit
 
