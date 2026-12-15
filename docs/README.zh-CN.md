@@ -38,7 +38,7 @@ python src/git_check.py all --repo ../demo --staged
 python src/git_check.py paths --repo ../demo --ref main --json
 ```
 
-以上示例对应开发版本。`v0.1.0` 尚不支持 pip 安装、移动建议、`working-directory` 和远端钩子。请选用包含这些功能的版本。下文为方便阅读使用 `main`，需要可复现的运行结果时，请固定到审核过的提交 SHA。
+以上示例对应 `v0.2.0`（早期的 `v0.1.0` 尚不支持 pip 安装、移动建议、排除规则、SARIF、`working-directory` 和远端钩子）。也可使用 `@v0` 跟踪 `0.x` 版本，需要严格可复现时请固定到审核过的提交 SHA。
 
 ## 在 GitHub Actions 中使用
 
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: Le1son/git-snapshot-check@main
+      - uses: Le1son/git-snapshot-check@v0.2.0
         id: snapshot
         with:
           check: all
@@ -90,7 +90,7 @@ jobs:
 ```yaml
 repos:
   - repo: https://github.com/Le1son/git-snapshot-check
-    rev: main
+    rev: v0.2.0
     hooks:
       - id: git-snapshot-check
         language_version: python3.12

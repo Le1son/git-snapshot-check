@@ -167,12 +167,12 @@ Text and JSON use the same `suggestion`. Whitespace, ASCII controls (U+0000–U+
 
 ## pre-commit
 
-With pre-commit installed, merge this entry into `.pre-commit-config.yaml`. Choose a locally installed Python 3.11+ and replace `main` with a reviewed SHA containing the hook for reproducibility. The `v0.1.0` release lacks the hook.
+With pre-commit installed, merge this entry into `.pre-commit-config.yaml`. Choose a locally installed Python 3.11+ and optionally pin `rev` to a reviewed commit SHA for reproducibility. The `v0.1.0` release lacks the hook.
 
 ```yaml
 repos:
   - repo: https://github.com/Le1son/git-snapshot-check
-    rev: main
+    rev: v0.2.0
     hooks:
       - id: git-snapshot-check
         language_version: python3.12

@@ -167,12 +167,12 @@ JSON 中的 `suggestion` 与文本报告使用相同的路径。仅对空白字�
 
 ## 接入 pre-commit
 
-如果项目已经使用 pre-commit，将以下仓库条目合入 `.pre-commit-config.yaml`。选择本机已有的 Python 3.11+。为保证结果可复现，建议将 `main` 换成已审核且包含钩子的提交 SHA。`v0.1.0` 还没有这个钩子。
+如果项目已经使用 pre-commit，将以下仓库条目合入 `.pre-commit-config.yaml`。选择本机已有的 Python 3.11+，如需严格复现也可将 `rev` 固定为审核过的提交 SHA。`v0.1.0` 还没有这个钩子。
 
 ```yaml
 repos:
   - repo: https://github.com/Le1son/git-snapshot-check
-    rev: main
+    rev: v0.2.0
     hooks:
       - id: git-snapshot-check
         language_version: python3.12

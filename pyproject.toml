@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "git-snapshot-check"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "Inspect Git commits and staged snapshots for cross-platform path hazards and broken Markdown links."
 readme = "README.md"
 license = {file = "LICENSE"}

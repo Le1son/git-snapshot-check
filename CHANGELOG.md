@@ -4,6 +4,8 @@ All notable changes to Git Snapshot Check are documented here. The format follow
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 
 - Combine repeatable `--exclude` globs, the Action's multiline `exclude` input and the checked snapshot's root `.git-snapshot-check.toml`. Apply the same rules to the baseline and retain excluded link targets.
@@ -36,5 +38,6 @@ All notable changes to Git Snapshot Check are documented here. The format follow
 - Baseline filtering by occurrence, text and JSON reports, GitHub annotations and a reusable composite Action with file, issue and ignored counts.
 - Regression tests, CI, usage documentation and the MIT license.
 
-[Unreleased]: https://github.com/Le1son/git-snapshot-check/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Le1son/git-snapshot-check/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Le1son/git-snapshot-check/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Le1son/git-snapshot-check/releases/tag/v0.1.0

@@ -38,7 +38,7 @@ python src/git_check.py all --repo ../demo --staged
 python src/git_check.py paths --repo ../demo --ref main --json
 ```
 
-These examples describe the development version. The `v0.1.0` tag predates pip installation, move suggestions, `working-directory` and the remote hook. Use a revision containing these features. The examples use `main` for readability. Pin a reviewed commit SHA for reproducible runs.
+These examples target `v0.2.0` (the earlier `v0.1.0` tag predates pip installation, move suggestions, exclusions, SARIF, `working-directory` and the remote hook). You can also use `@v0` to track `0.x` releases or pin a reviewed commit SHA for reproducible runs.
 
 ## GitHub Actions Usage
 
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: Le1son/git-snapshot-check@main
+      - uses: Le1son/git-snapshot-check@v0.2.0
         id: snapshot
         with:
           check: all
@@ -90,7 +90,7 @@ Add this repository to `.pre-commit-config.yaml` and run `pre-commit install`. C
 ```yaml
 repos:
   - repo: https://github.com/Le1son/git-snapshot-check
-    rev: main
+    rev: v0.2.0
     hooks:
       - id: git-snapshot-check
         language_version: python3.12
