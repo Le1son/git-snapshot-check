@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Le1son
 """使用合成路径和隔离的临时 Git 仓库，不修改用户仓库或全局配置。"""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -8,8 +10,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import unquote
 
-from git_check import local_links, path_issues
+from git_check import encode_suggestion, local_links, main, path_issues
 
 TOOL = Path(__file__).with_name("git_check.py").resolve()
 
@@ -40,11 +43,30 @@ class PathTests(unittest.TestCase):
 
 
 class MarkdownTests(unittest.TestCase):
+    def test_suggestion_round_trip(self):
+        # 用合成路径覆盖 Windows 不允许落盘的字符及多字节空白。
+        path = "图/%23#?()<>\"'\\\t\x01\x7f\u3000.png"
+        encoded = encode_suggestion(path)
+        self.assertEqual(encoded, "图/%2523%23%3F%28%29%3C%3E%22%27%5C%09%01%7F%E3%80%80.png")
+        self.assertEqual(unquote(encoded), path)
+
     def test_examples_and_external_links(self):
         doc = ("`[假](demo)` [站](https://example.org) [节](#标题)\n"
                "~~~~text\n[x](hidden)\n~~~\n[x](still-hidden)\n~~~~\n"
                "```md\n[x](demo)\n```\n[图](//example.org/a) [真](a.md)")
         self.assertEqual(list(local_links(doc)), [(10, "a.md")])
+
+    def test_html_comments_keep_visible_links(self):
+        doc = ("[前](a) <!-- [假](x) --> [后](b) <!--\n"
+               "```\n![图](hidden)\n--> [真](c) <!-- [假](y) --> [末](d)")
+        self.assertEqual(list(local_links(doc)), [(1, "a"), (1, "b"), (4, "c"), (4, "d")])
+
+    def test_comment_example_in_code_does_not_hide_text(self):
+        doc = "`<!--` [真](a)\n```html\n<!--\n```\n[真](b)"
+        self.assertEqual(list(local_links(doc)), [(1, "a"), (5, "b")])
+
+    def test_unclosed_comment(self):
+        self.assertEqual(list(local_links("<!--\n[假](x)\n[假](y)")), [])
 
     def test_encoded_and_reference(self):
         doc = '[说明](<入 门.md> "标题") ![图](a%23b(1).png?raw=1#x)\n[地址]: a%20b.md'
@@ -147,6 +169,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(issues[0]["expected"], "docs/说明.md")
         self.assertEqual(self.check("paths", "--staged")["issues"], [])
 
+    def test_main_paths(self):
+        # 嵌入调用时，捕获输出的内存流没有 reconfigure 方法。
+        with redirect_stdout(StringIO()) as output:
+            status = main(["paths", "--repo", str(self.repo), "--json"])
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(output.getvalue()), {"files": 2, "issues": []})
+
     def test_subdirectory(self):
         self.repo = self.repo / "docs"
         for args in [[], ["--staged"]]:
@@ -202,6 +231,51 @@ class SnapshotTests(unittest.TestCase):
         result = self.check("--baseline", "HEAD", "--staged", status=1)
         self.assertEqual(result["issues"][0]["target"], "b.png")
         self.assertEqual(result["ignored"], 0)
+
+    def test_rename_suggests_relative_encoded_path(self):
+        # 源文档不变，移动目标后工作区又被修改，建议仍须来自暂存区。
+        (self.repo / "login.png").write_bytes(b"image")
+        (self.repo / "docs/说明.md").write_text("![登录](../login.png?raw=1#top)", encoding="utf-8")
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "图片")
+        self.git("mv", "login.png", "docs/登录 #1%.png")
+        (self.repo / "docs/登录 #1%.png").write_bytes(b"local edit")
+        issue = self.check("links", "--staged", "--baseline", "HEAD", status=1)["issues"][0]
+        self.assertEqual(issue["code"], "missing")
+        self.assertEqual(issue["path"], "docs/说明.md")
+        self.assertEqual(issue["suggestion"], "登录%20%231%25.png")
+        self.assertNotIn("suggestion", self.check("links", "--staged", status=1)["issues"][0])
+
+    def test_move_with_multiple_copies_is_ambiguous(self):
+        self.git("mv", "README.md", "new.md")
+        (self.repo / "copy.md").write_bytes((self.repo / "new.md").read_bytes())
+        self.git("add", "copy.md")
+        issue = self.check("--staged", "--baseline", "HEAD", status=1)["issues"][0]
+        self.assertNotIn("suggestion", issue)
+
+    def test_duplicate_in_baseline_is_ambiguous(self):
+        # 基准里有两个来源，当前只剩一个副本，也不能确定它来自哪个旧路径。
+        (self.repo / "copy.md").write_bytes(self.readme.read_bytes())
+        self.git("add", "copy.md")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "副本")
+        self.git("rm", "copy.md")
+        self.git("mv", "README.md", "new.md")
+        issue = self.check("--staged", "--baseline", "HEAD", status=1)["issues"][0]
+        self.assertNotIn("suggestion", issue)
+
+    def test_changed_content_is_not_an_exact_move(self):
+        self.git("mv", "README.md", "start.md")
+        (self.repo / "start.md").write_text("其他文件", encoding="utf-8")
+        self.git("add", "start.md")
+        issue = self.check("--staged", "--baseline", "HEAD", status=1)["issues"][0]
+        self.assertNotIn("suggestion", issue)
+
+    def test_move_to_another_directory(self):
+        self.git("mv", "docs/说明.md", "intro.md")
+        issues = self.check("links", "--staged", "--baseline", "HEAD", status=1)["issues"]
+        old_link = next(i for i in issues if i["target"] == "/docs/说明.md")
+        self.assertEqual(old_link["suggestion"], "/intro.md")
+        self.assertNotIn("suggestion", next(i for i in issues if i["target"] == "docs/"))
 
     def test_missing_baseline_fails_closed(self):
         self.assertTrue(self.check("--baseline", "no-such-ref", status=2))
