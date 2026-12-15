@@ -1,0 +1,7 @@
+- id: git-snapshot-check
+  name: Check staged Git snapshot
+  description: Check all staged paths and local Markdown links, including unchanged documents.
+  language: python
+  entry: git-snapshot-check all --staged
+  pass_filenames: false
+  always_run: true

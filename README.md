@@ -1,45 +1,47 @@
 # Git Snapshot Check
 
-[![自动测试](https://github.com/Le1son/git-snapshot-check/actions/workflows/test.yml/badge.svg)](https://github.com/Le1son/git-snapshot-check/actions/workflows/test.yml) · [使用手册](docs/usage.md) · [MIT 许可](LICENSE)
+[![CI](https://github.com/Le1son/git-snapshot-check/actions/workflows/test.yml/badge.svg)](https://github.com/Le1son/git-snapshot-check/actions/workflows/test.yml)
 
-**只改了图片名，哪几篇文档会失效？** 这个工具直接读取 Git 提交或暂存区，找出断开的 Markdown 引用和跨系统文件名冲突。支持 Python 3.11+ 与 Git，无需安装第三方 Python 包。
+[English](README.md) · [简体中文](docs/README.zh-CN.md) · [Usage Guide](docs/usage.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
-假设有人将 `docs/login.png` 改成了 `docs/sign-in.png`，但 README 仍在引用旧文件。即使 README 没出现在改动列表里，工具也能定位到原文。
+**Catch broken links and filename conflicts before someone else clones your repo.** Git Snapshot Check reads the full commit or staged index directly from Git. An untracked image on your machine cannot hide a broken link. Requires Git and Python 3.11+ with zero third-party Python runtime dependencies.
+
+- Find case and Unicode collisions, Windows reserved names, invalid characters and long filename segments.
+- Check local Markdown links and images, even in documents untouched by a change.
+- Compare against a baseline to count existing issues once per occurrence and suggest a replacement path for a unique, byte-for-byte move.
+
+Rename `docs/login.png` without editing the README and run `git-snapshot-check all --staged --baseline HEAD` after staging the move. The report points to the original link.
 
 ```text
-README.md:18  目标未收录  'docs/login.png'  建议路径：docs/sign-in.png
-快照共 42 个文件，新增 1 个问题，忽略 2 个已有问题。
+README.md:18  Target missing from snapshot  'docs/login.png'  Suggested path: docs/sign-in.png
+Snapshot has 42 files, 1 new issues, 2 baseline issues ignored.
 ```
 
-上面展示的是当前源码的输出。已发布的 `v0.1.0` 会报告断链，尚不提供路径建议。只有内容完全一致、去向唯一时才给出[替换路径建议](docs/usage.md#图片或文档改名后怎样修复)。用 `--baseline` 比较两份完整快照时，历史问题会按出现次数抵扣。移动几行文字不会重复告警，新增的第二条坏链接仍会被报告。
+## Quick Start
 
-## 快速试用
-
-在安装了 Python 3.11+ 和 Git 的终端运行以下命令。可按系统情况将 `python` 替换为 `python3`。
+Install from GitHub and run inside the repository you want to check.
 
 ```shell
-git clone https://github.com/Le1son/git-snapshot-check.git
-cd git-snapshot-check
-python src/git_check.py all
-python src/test_git_check.py
+pip install git+https://github.com/Le1son/git-snapshot-check.git
+git-snapshot-check all
+git-snapshot-check links --staged --baseline HEAD
 ```
 
-检查其他本地仓库时，将下方 `../demo` 换成目标目录。可以单独复制 [git_check.py](src/git_check.py) 和 [LICENSE](LICENSE) 使用。
+**Standalone script.** From a source checkout, replace `../demo` with the target repository. You can also copy [git_check.py](src/git_check.py) and [LICENSE](LICENSE) together and adjust the script path.
 
 ```shell
-# 对比暂存区和上次提交，包括本次没有改动的文档
-python src/git_check.py links --repo ../demo --staged --baseline HEAD
-
-# 按指定版本检查 Windows 保留名、大小写或 Unicode 冲突，输出 JSON
+python src/git_check.py all --repo ../demo --staged
 python src/git_check.py paths --repo ../demo --ref main --json
 ```
 
-## 在拉取请求中使用
+These examples describe the development version. The `v0.1.0` tag predates pip installation, move suggestions, `working-directory` and the remote hook. Use a revision containing these features. The examples use `main` for readability. Pin a reviewed commit SHA for reproducible runs.
 
-将以下内容保存到目标仓库的 `.github/workflows/snapshot.yml`。示例使用合并预览和它的父提交，无需把本工具复制进业务仓库。
+## GitHub Actions Usage
+
+Save this workflow as `.github/workflows/snapshot.yml`. It compares the pull request merge preview with the base commit. Both must be available locally. The runner needs Bash, Git and Python 3.11+.
 
 ```yaml
-name: 检查路径和链接
+name: Check paths and links
 on: pull_request
 permissions:
   contents: read
@@ -54,24 +56,48 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: Le1son/git-snapshot-check@v0.1.0
+      - uses: Le1son/git-snapshot-check@main
         id: snapshot
         with:
           check: all
+          working-directory: .
           baseline: ${{ github.event.pull_request.base.sha }}
 ```
 
-| 输入参数 | 默认值 | 行为 |
+| Input | Default | Purpose |
 | --- | --- | --- |
-| `check` | `all` | 选 `paths` 检查路径，选 `links` 检查链接，选 `all` 同时检查 |
-| `ref` | `HEAD` | 指定已检出的仓库中可读取的提交、标签或分支 |
-| `baseline` | 空 | 留空报告所有问题，填写本地版本后只报告新增问题 |
-| `working-directory` | `.` | 需要检查的本地 Git 仓库目录（当前源码支持，`v0.1.0` 尚未提供） |
+| `check` | `all` | Check filenames (`paths`), local Markdown targets (`links`) or both (`all`). |
+| `ref` | `HEAD` | Local commit, branch or tag to inspect. |
+| `baseline` | Empty | Report only new issues relative to this local ref. Leave empty for a full report. |
+| `working-directory` | `.` | Local repository to inspect. An empty string also selects `.`. |
 
-Action 依赖运行器上的 Bash、Git 和 Python 3.11+。在后续步骤中可读取 `steps.snapshot.outputs.files`、`issues` 和 `ignored`，分别代表文件条目数、报告的问题数和忽略的旧问题数。发现问题时步骤会失败并标记文件位置。需要在失败后读取输出时，可在后续步骤加上 `if: always()`。
+The step annotates findings and fails if any remain. Read `steps.snapshot.outputs.files` for the entry count, `steps.snapshot.outputs.issues` for reported findings and `steps.snapshot.outputs.ignored` for baseline matches. Use `if: always()` on a later step to read counts after a failure. An incomplete scan may have no counts.
 
-## 范围与反馈
+## pre-commit Integration
 
-- 命令行退出码为 `0` 表示未发现问题，`1` 表示发现问题，`2` 表示检查未完成。首次提交前使用 `--staged` 并省略基准版本。
-- 仅检查常用 Markdown 文件引用，不访问外部网址，不校验标题锚点。名称规则用于提示风险，无法模拟所有文件系统。详见[检查范围与本地钩子](docs/usage.md)。
-- [提交问题](https://github.com/Le1son/git-snapshot-check/issues/new)时，请提供能复现问题的最小目录结构、命令、预期结果和实际输出。请先移除个人路径、私有仓库地址和凭据。
+Add this repository to `.pre-commit-config.yaml` and run `pre-commit install`. Choose an installed Python 3.11+ interpreter.
+
+```yaml
+repos:
+  - repo: https://github.com/Le1son/git-snapshot-check
+    rev: main
+    hooks:
+      - id: git-snapshot-check
+        language_version: python3.12
+```
+
+The hook checks the entire staged snapshot, even on deletion-only commits. The [usage guide](docs/usage.md) explains how to ignore existing issues.
+
+## Exit Codes & Scope
+
+| Code | Meaning |
+| --- | --- |
+| `0` | No reportable issues. |
+| `1` | At least one reportable issue. |
+| `2` | Invalid arguments or an incomplete check. |
+
+Before the first commit, use `--staged` without a baseline. The checker reads UTF-8 Markdown, skips external URLs and heading anchors, and never edits files. Path checks flag portability risks and cannot model every filesystem.
+
+## Contributing & Feedback
+
+Read the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). [Open an issue](https://github.com/Le1son/git-snapshot-check/issues/new/choose) with a minimal example and redacted output. Report vulnerabilities privately under the [security policy](SECURITY.md).
