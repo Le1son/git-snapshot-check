@@ -3,12 +3,14 @@
 """Check Git snapshots for cross-platform path hazards and broken local Markdown links."""
 import argparse
 from collections import Counter
+import html
 import json
 import os
 import posixpath
 import re
 import subprocess
 import sys
+import tomllib
 import unicodedata
 from urllib.parse import quote, unquote
 
@@ -55,19 +57,38 @@ def snapshot(repo, staged, ref):
     return files
 
 
+def compile_excludes(patterns):
+    # 始终按 Git 的斜杠路径做全匹配，避免宿主系统和 pathlib 版本改变通配符语义。
+    wildcards = {"**/": r"(?:.*/)?", "**": r".*", "*": r"[^/]*", "?": r"[^/]"}
+    expressions = []
+    for pattern in patterns:
+        if pattern.endswith("/"):
+            pattern += "**"
+        pattern = re.sub(r"^(?:\./|/)+", "", pattern)
+        tokens = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+        expressions.append("".join(wildcards.get(token, re.escape(token)) for token in tokens))
+    # Git 路径可以包含换行，空正则只会全匹配空字符串。
+    return re.compile("|".join(expressions), re.DOTALL).fullmatch
+
+
 RESERVED = re.compile(r"CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]", re.I)
 
 
-def path_issues(files):
+def path_issues(files, exclude=None):
     seen = {}
     checked = set()
     for path in files:
+        if exclude and exclude(path):
+            continue
         parent = ""
         for name in path.split("/"):
             parent = posixpath.join(parent, name)
             if parent in checked:
                 continue
             checked.add(parent)
+            # 仅命中父目录名时跳过该组件，未被排除的子文件仍需检查。
+            if parent != path and exclude and exclude(parent):
+                continue
             # 逐级检查才能发现 Docs/a 与 docs/b 的父目录冲突。
             key = unicodedata.normalize("NFC", parent.casefold())
             if key in seen:
@@ -86,6 +107,9 @@ def path_issues(files):
 DEST = r'<([^>\n]+)>|((?:[^()\s<>]|\([^()\n]*\))+)'
 INLINE = re.compile(r'\]\(\s*(?:' + DEST + r')\s*(?:["\x27][^\n]*?["\x27]\s*)?\)')
 REFERENCE = re.compile(r'^ {0,3}\[[^\]]+\]:\s*(?:' + DEST + r')(?=\s|$)')
+# 跳过其他属性的完整引号值，避免把 alt 里的示例或 data-src 当成 src。
+ATTR = r"""(?:[^"'<>]|"[^"]*"|'[^']*')"""
+IMAGE = re.compile(rf"""<img(?=\s){ATTR}*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'){ATTR}*>""", re.I)
 
 
 def local_links(text):
@@ -115,11 +139,11 @@ def local_links(text):
                 in_comment = True
         visible.append(line[cursor:])
         line = " ".join(visible)
-        if "[" not in line:
+        if "[" not in line and "<" not in line:
             continue
-        for pattern in (INLINE, REFERENCE):
+        for pattern in (INLINE, REFERENCE, IMAGE):
             for match in pattern.finditer(line):
-                raw = match[1] or match[2]
+                raw = match[1] or match[2] or ""
                 if raw.startswith("//") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw):
                     continue
                 # 先去掉片段和查询参数，再解码，以保留文件名中的 %23 等字符。
@@ -142,7 +166,8 @@ def encode_suggestion(path):
     )
 
 
-def link_issues(repo, files):
+def link_issues(repo, files, exclude=None):
+    # 排除只限制扫描来源，所有文件和父目录仍是合法链接目标。
     names = set(files) | {"."}
     for path in files:
         folder = posixpath.dirname(path)
@@ -151,7 +176,8 @@ def link_issues(repo, files):
             folder = posixpath.dirname(folder)
     folded = {name.casefold(): name for name in sorted(names)}
     docs = [(path, oid) for path, (mode, oid) in files.items()
-            if mode.startswith(b"100") and path.lower().endswith((".md", ".markdown"))]
+            if mode.startswith(b"100") and path.lower().endswith((".md", ".markdown"))
+            and not (exclude and exclude(path))]
     # 按批读取已记录的普通文件，跳过符号链接。每次只处理一小组对象。
     for offset in range(0, len(docs), 32):
         group = docs[offset:offset + 32]
@@ -166,13 +192,22 @@ def link_issues(repo, files):
             cursor = end + 1 + int(header[2]) + 1
             try:
                 text = block[end + 1:cursor - 1].decode("utf-8-sig")
-            except UnicodeDecodeError as exc:
-                raise ValueError(f"Document is not valid UTF-8: {path!r}") from exc
+            except UnicodeDecodeError:
+                # 游标已按字节数移到下一份文档，编码错误只影响当前文件。
+                yield {"code": "non-utf8", "path": path}
+                continue
             for number, target in local_links(text):
+                issue = {"path": path, "line": number, "target": target}
+                if "\\" in target:
+                    # 仅凭斜杠替换就能命中快照时才建议修改，不猜测大小写或文件去向。
+                    slash_target = target.replace("\\", "/")
+                    if destination(path, slash_target) in names:
+                        issue["suggestion"] = encode_suggestion(slash_target)
+                    yield dict(issue, code="backslash")
+                    continue
                 dest = destination(path, target)
                 if dest in names:
                     continue
-                issue = {"path": path, "line": number, "target": target}
                 if dest == ".." or dest.startswith("../"):
                     yield dict(issue, code="outside")
                 elif dest.casefold() in folded:
@@ -181,16 +216,16 @@ def link_issues(repo, files):
                     yield dict(issue, code="missing")
 
 
-def scan(repo, files, check):
+def scan(repo, files, check, exclude=None):
     if check != "links":
-        yield from path_issues(files)
+        yield from path_issues(files, exclude)
     if check != "paths":
-        yield from link_issues(repo, files)
+        yield from link_issues(repo, files, exclude)
 
 
 def issue_key(issue):
-    # 行号变化不代表新增问题。同一文件中的重复链接按出现次数抵扣。
-    return tuple(sorted((k, v) for k, v in issue.items() if k != "line"))
+    # 行号或修复建议变化不代表新增问题。同一文件中的重复链接按出现次数抵扣。
+    return tuple(sorted((k, v) for k, v in issue.items() if k not in ("line", "suggestion")))
 
 
 def escape_command(value):
@@ -206,7 +241,32 @@ LABEL = {
     "case": "Link case mismatch",
     "outside": "Link escapes repository",
     "missing": "Target missing from snapshot",
+    "non-utf8": "Document is not valid UTF-8",
+    "backslash": "Link uses backslashes",
 }
+
+
+def issue_message(issue):
+    # 文本、标注、汇总和 SARIF 共享同一条诊断，包括已确认的建议路径。
+    detail = " → ".join(repr(issue[k]) for k in ("target", "expected", "other") if k in issue)
+    message = f"{LABEL[issue['code']]}  {detail}".rstrip()
+    if "suggestion" in issue:
+        message += f"  Suggested path: {issue['suggestion']}"
+    return message
+
+
+def issue_location(issue):
+    path = issue["path"]
+    location = path if path.isprintable() else ascii(path)
+    if "line" in issue:
+        location += f":{issue['line']}"
+    return location
+
+
+def summary_cell(value):
+    # 仓库内容可能包含 HTML、图片语法和表格分隔符，按纯文本展示。
+    value = html.escape(value, quote=False).replace("[", "&#91;").replace("|", "&#124;")
+    return " ".join(value.splitlines())
 
 
 def main(argv=None) -> int:
@@ -220,20 +280,38 @@ def main(argv=None) -> int:
     source.add_argument("--ref", default="HEAD", help="Commit, branch, or tag (default: HEAD)")
     source.add_argument("--staged", action="store_true", help="Check the entire staged snapshot")
     parser.add_argument("--baseline", metavar="REF", help="Report only issues introduced since REF")
+    parser.add_argument("--exclude", metavar="PATTERN", action="append", default=[],
+                        help="Skip matching repository paths (repeatable POSIX glob)")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--github", action="store_true", help="Emit GitHub Actions file and line annotations")
     output.add_argument("--json", action="store_true", help="Print a JSON report")
+    output.add_argument("--sarif", action="store_true", help="Print a SARIF 2.1.0 report")
     args = parser.parse_args(argv)
     try:
         files = snapshot(args.repo, args.staged, args.ref)
+        # 只读取当前快照根目录的普通文件，两次扫描复用同一套规则。
+        config = ".git-snapshot-check.toml"
+        if config in files and files[config][0].startswith(b"100"):
+            blob = git(args.repo, "cat-file", "blob", files[config][1].decode("ascii"))
+            try:
+                settings = tomllib.loads(blob.decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+                raise ValueError(f"{config}: {exc}") from exc
+            if settings.keys() - {"exclude"}:
+                raise ValueError(f"{config}: only the 'exclude' key is supported")
+            patterns = settings.get("exclude", [])
+            if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+                raise ValueError(f"{config}: exclude must be a list of strings")
+            args.exclude.extend(patterns)
+        exclude = compile_excludes(args.exclude)
         previous = Counter()
         if args.baseline is not None:
             # 对比完整快照，才能发现删除图片导致未改动的 README 失效。
             base = snapshot(args.repo, False, args.baseline)
-            previous.update(issue_key(i) for i in scan(args.repo, base, args.check))
+            previous.update(issue_key(i) for i in scan(args.repo, base, args.check, exclude))
         issues = []
         ignored = 0
-        for issue in scan(args.repo, files, args.check):
+        for issue in scan(args.repo, files, args.check, exclude):
             key = issue_key(issue)
             if previous[key]:
                 previous[key] -= 1
@@ -261,33 +339,66 @@ def main(argv=None) -> int:
                     path = posixpath.relpath(path, posixpath.dirname("/" + issue["path"]))
                 issue["suggestion"] = encode_suggestion(path)
 
-    # 仅在 Action 明确提供输出文件时写入计数，不向后续步骤传递文档或路径。
-    if args.github and os.environ.get("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output_file:
-            print(f"files={len(files)}", file=output_file)
-            print(f"issues={len(issues)}", file=output_file)
-            print(f"ignored={ignored}", file=output_file)
+    if args.github:
+        try:
+            # 输出文件只传递计数，诊断详情单独追加到当前步骤的汇总。
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output_file:
+                    print(f"files={len(files)}", file=output_file)
+                    print(f"issues={len(issues)}", file=output_file)
+                    print(f"ignored={ignored}", file=output_file)
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                    print("## Git Snapshot Check\n", file=summary)
+                    print(f"Files: {len(files)} · Issues: {len(issues)} · Baseline ignored: {ignored}", file=summary)
+                    if issues:
+                        print("\n| Location | Code | Message |\n| --- | --- | --- |", file=summary)
+                        for issue in issues[:50]:
+                            location = summary_cell(issue_location(issue))
+                            message = summary_cell(issue_message(issue))
+                            print(f"| {location} | {issue['code']} | {message} |", file=summary)
+                        if len(issues) > 50:
+                            print(f"\n{len(issues) - 50} more issues omitted.", file=summary)
+        except OSError as exc:
+            print(f"Cannot write GitHub Actions output: {exc}", file=sys.stderr)
+            return 2
 
     if args.json:
         report = {"files": len(files), "issues": issues}
         if args.baseline is not None:
             report.update(baseline=args.baseline, ignored=ignored)
         print(json.dumps(report))
+    elif args.sarif:
+        # 每次声明完整规则集，没有行号的文件级问题只定位到路径。
+        driver = {
+            "name": "Git Snapshot Check",
+            "informationUri": "https://github.com/Le1son/git-snapshot-check",
+            "rules": [{"id": code, "shortDescription": {"text": label}} for code, label in LABEL.items()],
+        }
+        results = []
+        for issue in issues:
+            physical = {"artifactLocation": {"uri": issue["path"]}}
+            if "line" in issue:
+                physical["region"] = {"startLine": issue["line"]}
+            results.append({
+                "ruleId": issue["code"], "level": "error",
+                "message": {"text": issue_message(issue)},
+                "locations": [{"physicalLocation": physical}],
+            })
+        print(json.dumps({
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": driver}, "results": results}],
+        }))
     else:
         for issue in issues:
-            location = ascii(issue["path"]) if not issue["path"].isprintable() else issue["path"]
-            if "line" in issue:
-                location += f":{issue['line']}"
-            detail = " → ".join(repr(issue[k]) for k in ("target", "expected", "other") if k in issue)
-            message = f"{LABEL[issue['code']]}  {detail}".rstrip()
-            if "suggestion" in issue:
-                message += f"  Suggested path: {issue['suggestion']}"
+            message = issue_message(issue)
             if args.github:
                 path = escape_command(issue["path"]).replace(":", "%3A").replace(",", "%2C")
                 line = f",line={issue['line']}" if "line" in issue else ""
                 print(f"::error file={path}{line}::{escape_command(message)}")
             else:
-                print(f"{location}  {message}")
+                print(f"{issue_location(issue)}  {message}")
         if args.baseline is None:
             print(f"Snapshot has {len(files)} files, {len(issues)} issues found.")
         else:

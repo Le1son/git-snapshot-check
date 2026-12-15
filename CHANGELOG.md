@@ -6,6 +6,9 @@ All notable changes to Git Snapshot Check are documented here. The format follow
 
 ### Added
 
+- Combine repeatable `--exclude` globs, the Action's multiline `exclude` input and the checked snapshot's root `.git-snapshot-check.toml`. Apply the same rules to the baseline and retain excluded link targets.
+- Check single-line HTML `<img>` sources and report `backslash` for local paths with Windows separators. Suggest forward slashes only for confirmed targets.
+- Append counts and up to 50 findings to `GITHUB_STEP_SUMMARY` in GitHub mode. Export SARIF 2.1.0 via `--sarif` for [GitHub Code Scanning](docs/usage.md#github-code-scanning).
 - Suggest a replacement path for missing Markdown targets when a baseline confirms a unique, content-identical move. Text, JSON and GitHub annotations preserve root-relative or document-relative paths, keep Unicode readable and percent-encode special characters.
 - Expose `main(argv=None)` for direct callers, including those capturing standard output in memory.
 - Accept `working-directory` in the GitHub Action, with the current directory as the fallback for empty input.
@@ -16,6 +19,7 @@ All notable changes to Git Snapshot Check are documented here. The format follow
 
 ### Changed
 
+- Report invalid UTF-8 Markdown as a file-level `non-utf8` finding and continue scanning. Unfiltered findings return exit code 1.
 - Use English for CLI help, diagnostics, summaries, GitHub annotations and Action metadata. Existing issue codes, exit codes, JSON fields and Action output keys are unchanged by the translation.
 - Probe `python3` and `python` for a working Python 3.11+ interpreter in the Action and report how to install one if neither qualifies.
 
