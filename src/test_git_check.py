@@ -9,12 +9,27 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from urllib.parse import unquote
 
 from git_check import encode_suggestion, local_links, main, path_issues
 
 TOOL = Path(__file__).with_name("git_check.py").resolve()
+
+
+class PackagingTests(unittest.TestCase):
+    def test_package_metadata_and_entry_point(self):
+        # 单文件入口依赖 src 映射，避免安装后命令找不到 git_check 模块。
+        with (TOOL.parents[1] / "pyproject.toml").open("rb") as config:
+            metadata = tomllib.load(config)
+        project = metadata["project"]
+        self.assertEqual(project["name"], "git-snapshot-check")
+        self.assertEqual(project["requires-python"], ">=3.11")
+        self.assertEqual(project["dependencies"], [])
+        self.assertEqual(project["scripts"]["git-snapshot-check"], "git_check:main")
+        self.assertEqual(metadata["tool"]["setuptools"]["package-dir"], {"": "src"})
+        self.assertEqual(metadata["tool"]["setuptools"]["py-modules"], ["git_check"])
 
 
 class PathTests(unittest.TestCase):
@@ -159,7 +174,7 @@ class SnapshotTests(unittest.TestCase):
         oid = self.git("rev-parse", "HEAD:README.md").strip()
         subprocess.run(["git", "update-index", "--index-info"], cwd=self.repo, env=self.env,
                        input=b"100644 " + oid + b" 2\tconflict.md\n", check=True)
-        self.assertIn("合并冲突", self.check("--staged", status=2))
+        self.assertIn("Unresolved merge conflict in staged index", self.check("--staged", status=2))
 
     def test_case_and_escape(self):
         self.readme.write_text("[错](Docs/说明.md) [越界](%2e%2e/file)", encoding="utf-8")
@@ -288,7 +303,7 @@ class SnapshotTests(unittest.TestCase):
                                  "--github", "--staged"], capture_output=True, encoding="utf-8",
                                 env=self.env, timeout=20)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("::error file=a%2Cb%250A.md,line=2::目标未收录", result.stdout)
+        self.assertIn("::error file=a%2Cb%250A.md,line=2::Target missing from snapshot", result.stdout)
         self.assertEqual(len(result.stdout.splitlines()), 2)
 
     def test_action_outputs(self):

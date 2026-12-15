@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "git-snapshot-check"
+version = "0.2.0.dev0"
+description = "Inspect Git commits and staged snapshots for cross-platform path hazards and broken Markdown links."
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+dependencies = []
+authors = [{name = "Le1son"}]
+keywords = ["git", "markdown", "link-checker", "cross-platform", "pre-commit", "github-actions"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.urls]
+Homepage = "https://github.com/Le1son/git-snapshot-check"
+Repository = "https://github.com/Le1son/git-snapshot-check"
+Issues = "https://github.com/Le1son/git-snapshot-check/issues"
+Changelog = "https://github.com/Le1son/git-snapshot-check/blob/main/CHANGELOG.md"
+
+[project.scripts]
+git-snapshot-check = "git_check:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = ["git_check"]

@@ -1,5 +1,5 @@
 name: Git Snapshot Check
-description: 对比 Git 快照，标记文件名冲突、Windows 不兼容路径与 Markdown 失效链接
+description: Check Git snapshots for filename collisions, Windows path hazards, and broken Markdown links
 author: Le1son
 branding:
   icon: git-pull-request
@@ -7,33 +7,33 @@ branding:
 
 inputs:
   check:
-    description: 检查范围，可选 all、paths 或 links
+    description: Run all checks (all), path checks (paths), or Markdown link checks (links)
     default: all
   ref:
-    description: 需要检查的本地提交、标签或分支
+    description: Local commit, tag, or branch to check
     default: HEAD
   baseline:
-    description: 只报告相对于本地基准版本新增的问题，留空时检查全部问题
+    description: Report only new issues relative to this local ref, or leave empty to report all issues
     default: ''
   working-directory:
-    description: 需要检查的本地 Git 仓库目录
+    description: Local Git repository directory to check
     default: '.'
 
 outputs:
   files:
-    description: 快照中的文件条目数
+    description: Number of file entries in the snapshot
     value: ${{ steps.scan.outputs.files }}
   issues:
-    description: 本次报告的问题数
+    description: Number of issues reported
     value: ${{ steps.scan.outputs.issues }}
   ignored:
-    description: 与基准快照匹配并忽略的问题数
+    description: Number of issues ignored because they match the baseline
     value: ${{ steps.scan.outputs.ignored }}
 
 runs:
   using: composite
   steps:
-    - name: 检查 Git 快照
+    - name: Check Git snapshot
       id: scan
       shell: bash
       env:
@@ -45,7 +45,7 @@ runs:
         # 输入作为独立参数传入，防止引用名被当成脚本片段或额外选项。
         case "$CHECK_MODE" in
           all|paths|links) ;;
-          *) echo "::error::check 只能是 all、paths 或 links"; exit 2 ;;
+          *) echo "::error::check must be all, paths, or links"; exit 2 ;;
         esac
         workdir="${CHECK_WORKDIR:-.}"
         args=("$CHECK_MODE" "--repo=$workdir" "--ref=$CHECK_REF" --github)
@@ -58,5 +58,5 @@ runs:
             exec "$candidate" -I -B "$GITHUB_ACTION_PATH/src/git_check.py" "${args[@]}"
           fi
         done
-        echo "::error::未找到 Python 3.11+，请先安装或使用 actions/setup-python"
+        echo "::error::Python 3.11+ not found. Install it or use actions/setup-python."
         exit 2

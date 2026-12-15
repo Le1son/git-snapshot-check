@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Le1son
-"""检查 Git 快照中的跨平台路径冲突和 Markdown 本地链接。"""
+"""Check Git snapshots for cross-platform path hazards and broken local Markdown links."""
 import argparse
 from collections import Counter
 import json
@@ -38,7 +38,7 @@ def snapshot(repo, staged, ref):
                 continue
             _, mode, _, oid, status = meta.split()
             if status == b"U":
-                raise ValueError("暂存区有未解决的合并冲突")
+                raise ValueError("Unresolved merge conflict in staged index")
             path = next(fields)
             files[path.decode("utf-8")] = (mode, oid)
         return files
@@ -162,12 +162,12 @@ def link_issues(repo, files):
             end = block.index(b"\n", cursor)
             header = block[cursor:end].split()
             if header[:2] != [oid, b"blob"]:
-                raise ValueError("无法读取文档对象，请检查本地 Git 对象是否完整")
+                raise ValueError("Cannot read document blob. Check that all Git objects are available locally.")
             cursor = end + 1 + int(header[2]) + 1
             try:
                 text = block[end + 1:cursor - 1].decode("utf-8-sig")
             except UnicodeDecodeError as exc:
-                raise ValueError(f"文档不是 UTF-8 编码：{path!r}") from exc
+                raise ValueError(f"Document is not valid UTF-8: {path!r}") from exc
             for number, target in local_links(text):
                 dest = destination(path, target)
                 if dest in names:
@@ -199,9 +199,13 @@ def escape_command(value):
 
 
 LABEL = {
-    "collision": "大小写或 Unicode 冲突", "reserved": "Windows 保留名",
-    "invalid-name": "Windows 不支持的字符或结尾", "long-name": "单段文件名过长",
-    "case": "链接大小写不符", "outside": "链接超出仓库", "missing": "目标未收录",
+    "collision": "Case or Unicode collision",
+    "reserved": "Windows reserved name",
+    "invalid-name": "Windows-incompatible character or suffix",
+    "long-name": "Filename segment too long",
+    "case": "Link case mismatch",
+    "outside": "Link escapes repository",
+    "missing": "Target missing from snapshot",
 }
 
 
@@ -211,14 +215,14 @@ def main(argv=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", choices=["paths", "links", "all"], nargs="?", default="all")
-    parser.add_argument("--repo", default=".", help="本地 Git 仓库目录")
+    parser.add_argument("--repo", default=".", help="Local Git repository directory (default: current directory)")
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--ref", default="HEAD", help="提交、分支或标签，默认 HEAD")
-    source.add_argument("--staged", action="store_true", help="检查暂存区完整快照")
-    parser.add_argument("--baseline", metavar="REF", help="只报告相对指定 Git 版本新增的问题")
+    source.add_argument("--ref", default="HEAD", help="Commit, branch, or tag (default: HEAD)")
+    source.add_argument("--staged", action="store_true", help="Check the entire staged snapshot")
+    parser.add_argument("--baseline", metavar="REF", help="Report only issues introduced since REF")
     output = parser.add_mutually_exclusive_group()
-    output.add_argument("--github", action="store_true", help="为 GitHub Actions 生成文件和行号标注")
-    output.add_argument("--json", action="store_true", help="输出 JSON 报告")
+    output.add_argument("--github", action="store_true", help="Emit GitHub Actions file and line annotations")
+    output.add_argument("--json", action="store_true", help="Print a JSON report")
     args = parser.parse_args(argv)
     try:
         files = snapshot(args.repo, args.staged, args.ref)
@@ -237,7 +241,7 @@ def main(argv=None) -> int:
             else:
                 issues.append(issue)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        print(f"检查失败，请核对 Git、版本引用和 UTF-8 编码。{exc}", file=sys.stderr)
+        print(f"Check failed; verify Git, ref, and UTF-8 encoding. {exc}", file=sys.stderr)
         return 2
 
     if args.baseline is not None and any(i["code"] == "missing" for i in issues):
@@ -277,7 +281,7 @@ def main(argv=None) -> int:
             detail = " → ".join(repr(issue[k]) for k in ("target", "expected", "other") if k in issue)
             message = f"{LABEL[issue['code']]}  {detail}".rstrip()
             if "suggestion" in issue:
-                message += f"  建议路径：{issue['suggestion']}"
+                message += f"  Suggested path: {issue['suggestion']}"
             if args.github:
                 path = escape_command(issue["path"]).replace(":", "%3A").replace(",", "%2C")
                 line = f",line={issue['line']}" if "line" in issue else ""
@@ -285,9 +289,9 @@ def main(argv=None) -> int:
             else:
                 print(f"{location}  {message}")
         if args.baseline is None:
-            print(f"快照共 {len(files)} 个文件，发现 {len(issues)} 个问题。")
+            print(f"Snapshot has {len(files)} files, {len(issues)} issues found.")
         else:
-            print(f"快照共 {len(files)} 个文件，新增 {len(issues)} 个问题，忽略 {ignored} 个已有问题。")
+            print(f"Snapshot has {len(files)} files, {len(issues)} new issues, {ignored} baseline issues ignored.")
     return 1 if issues else 0
 
 
