@@ -66,6 +66,7 @@ jobs:
 | `check` | `all` | 选 `paths` 检查路径，选 `links` 检查链接，选 `all` 同时检查 |
 | `ref` | `HEAD` | 指定已检出的仓库中可读取的提交、标签或分支 |
 | `baseline` | 空 | 留空报告所有问题，填写本地版本后只报告新增问题 |
+| `working-directory` | `.` | 需要检查的本地 Git 仓库目录（当前源码支持，`v0.1.0` 尚未提供） |
 
 Action 依赖运行器上的 Bash、Git 和 Python 3.11+。在后续步骤中可读取 `steps.snapshot.outputs.files`、`issues` 和 `ignored`，分别代表文件条目数、报告的问题数和忽略的旧问题数。发现问题时步骤会失败并标记文件位置。需要在失败后读取输出时，可在后续步骤加上 `if: always()`。
 

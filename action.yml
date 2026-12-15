@@ -15,6 +15,9 @@ inputs:
   baseline:
     description: 只报告相对于本地基准版本新增的问题，留空时检查全部问题
     default: ''
+  working-directory:
+    description: 需要检查的本地 Git 仓库目录
+    default: '.'
 
 outputs:
   files:
@@ -37,14 +40,23 @@ runs:
         CHECK_MODE: ${{ inputs.check }}
         CHECK_REF: ${{ inputs.ref }}
         CHECK_BASE: ${{ inputs.baseline }}
+        CHECK_WORKDIR: ${{ inputs.working-directory }}
       run: |
         # 输入作为独立参数传入，防止引用名被当成脚本片段或额外选项。
         case "$CHECK_MODE" in
           all|paths|links) ;;
           *) echo "::error::check 只能是 all、paths 或 links"; exit 2 ;;
         esac
-        args=("$CHECK_MODE" "--ref=$CHECK_REF" --github)
+        workdir="${CHECK_WORKDIR:-.}"
+        args=("$CHECK_MODE" "--repo=$workdir" "--ref=$CHECK_REF" --github)
         if [[ -n "$CHECK_BASE" ]]; then
           args+=("--baseline=$CHECK_BASE")
         fi
-        python -I -B "$GITHUB_ACTION_PATH/src/git_check.py" "${args[@]}"
+        # 实际运行版本检查，跳过旧版解释器和 Windows 应用商店的占位程序。
+        for candidate in python3 python; do
+          if "$candidate" -I -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+            exec "$candidate" -I -B "$GITHUB_ACTION_PATH/src/git_check.py" "${args[@]}"
+          fi
+        done
+        echo "::error::未找到 Python 3.11+，请先安装或使用 actions/setup-python"
+        exit 2
