@@ -22,6 +22,8 @@ jobs:
             python: '3.11'
           - os: windows-latest
             python: '3.12'
+          - os: macos-latest
+            python: '3.12'
           - os: ubuntu-latest
             python: '3.13'
     env:
@@ -49,6 +51,10 @@ jobs:
         run: |
           # 避免仅凭进程成功就认定下游可以读取三个输出。
           [[ "$FILES" =~ ^[1-9][0-9]*$ && "$ISSUES" == 0 && "$IGNORED" == 0 ]]
+      - name: 验证显式指定仓库目录
+        uses: ./
+        with:
+          working-directory: .
       - name: 对比合并预览与目标分支
         if: github.event_name == 'pull_request'
         uses: ./
